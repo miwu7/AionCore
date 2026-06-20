@@ -303,6 +303,7 @@ async fn cj5b_run_now_legacy_workspace_with_whitespace_succeeds() {
     cron_repo
         .insert(&aionui_db::models::CronJobRow {
             id: "cron_whitespace_workspace".into(),
+            user_id: user_id.clone(),
             name: "Legacy Workspace".into(),
             enabled: true,
             schedule_kind: "every".into(),

@@ -105,6 +105,8 @@ impl IUserRepository for SqliteUserRepository {
             created_at: now,
             updated_at: now,
             last_login: None,
+            role: "member".to_string(),
+            disabled_at: None,
         })
     }
 
@@ -211,6 +213,61 @@ impl IUserRepository for SqliteUserRepository {
 
         Ok(())
     }
+
+    async fn update_role(&self, user_id: &str, role: &str) -> Result<(), DbError> {
+        let now = aionui_common::now_ms();
+        let result = sqlx::query("UPDATE users SET role = ?, updated_at = ? WHERE id = ?")
+            .bind(role)
+            .bind(now)
+            .bind(user_id)
+            .execute(&self.pool)
+            .await?;
+
+        if result.rows_affected() == 0 {
+            return Err(DbError::NotFound(format!("User '{user_id}' not found")));
+        }
+
+        Ok(())
+    }
+
+    async fn disable_user(&self, user_id: &str) -> Result<(), DbError> {
+        let now = aionui_common::now_ms();
+        let result = sqlx::query("UPDATE users SET disabled_at = ?, updated_at = ? WHERE id = ?")
+            .bind(now)
+            .bind(now)
+            .bind(user_id)
+            .execute(&self.pool)
+            .await?;
+
+        if result.rows_affected() == 0 {
+            return Err(DbError::NotFound(format!("User '{user_id}' not found")));
+        }
+
+        Ok(())
+    }
+
+    async fn enable_user(&self, user_id: &str) -> Result<(), DbError> {
+        let now = aionui_common::now_ms();
+        let result = sqlx::query("UPDATE users SET disabled_at = NULL, updated_at = ? WHERE id = ?")
+            .bind(now)
+            .bind(user_id)
+            .execute(&self.pool)
+            .await?;
+
+        if result.rows_affected() == 0 {
+            return Err(DbError::NotFound(format!("User '{user_id}' not found")));
+        }
+
+        Ok(())
+    }
+
+    async fn count_active_admins(&self) -> Result<i64, DbError> {
+        let row: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM users WHERE role = 'admin' AND disabled_at IS NULL")
+            .fetch_one(&self.pool)
+            .await?;
+
+        Ok(row.0)
+    }
 }
 
 /// Checks if a SQLite database error is a UNIQUE constraint violation.
@@ -295,6 +352,8 @@ mod tests {
         assert!(user.avatar_path.is_none());
         assert!(user.jwt_secret.is_none());
         assert!(user.last_login.is_none());
+        assert_eq!(user.role, "member");
+        assert!(user.disabled_at.is_none());
         assert!(user.created_at > 0);
         assert_eq!(user.created_at, user.updated_at);
     }

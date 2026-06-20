@@ -8,12 +8,20 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Request, StatusCode, header};
+use axum::http::{Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 
-use aionui_auth::{AuthRouterState, CookieConfig, JwtService, QrTokenStore, auth_routes, hash_password};
-use aionui_db::{IUserRepository, SqliteUserRepository, init_database_memory};
+use aionui_auth::{
+    AuthRouterState, CookieConfig, DingTalkAuthConfig, DingTalkAuthService, DingTalkStateStore, JwtService,
+    QrTokenStore, auth_routes, hash_password,
+};
+use aionui_db::{
+    IExternalIdentityRepository, IUserRepository, SqliteExternalIdentityRepository, SqliteUserRepository,
+    init_database_memory,
+};
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 // ---------------------------------------------------------------------------
 // Test helpers
@@ -25,20 +33,49 @@ async fn test_app() -> (Router, TestContext) {
 }
 
 async fn test_app_with_local(local: bool) -> (Router, TestContext) {
+    test_app_with_local_and_dingtalk(local, None).await
+}
+
+async fn test_app_with_dingtalk(config: DingTalkAuthConfig) -> (Router, TestContext) {
+    test_app_with_local_and_dingtalk(false, Some(config)).await
+}
+
+async fn test_app_with_local_and_dingtalk(
+    local: bool,
+    dingtalk_config: Option<DingTalkAuthConfig>,
+) -> (Router, TestContext) {
     let db = init_database_memory().await.unwrap();
     let user_repo = Arc::new(SqliteUserRepository::new(db.pool().clone())) as Arc<dyn IUserRepository>;
+    let external_identity_repo =
+        Arc::new(SqliteExternalIdentityRepository::new(db.pool().clone())) as Arc<dyn IExternalIdentityRepository>;
     let jwt_service = Arc::new(JwtService::new("test_secret_for_routes".into()));
     let cookie_config = Arc::new(CookieConfig {
         secure: false,
         same_site: "Lax",
     });
     let qr_token_store = Arc::new(QrTokenStore::new());
+    let dingtalk_auth = Arc::new(DingTalkAuthService::new(dingtalk_config.unwrap_or_else(|| {
+        DingTalkAuthConfig {
+            enabled: false,
+            client_id: String::new(),
+            client_secret: String::new(),
+            corp_id: None,
+            redirect_uri: String::new(),
+            auth_base_url: "https://login.dingtalk.com/oauth2/auth".to_string(),
+            api_base_url: "https://api.dingtalk.com".to_string(),
+            auto_create_users: true,
+        }
+    })));
+    let dingtalk_state_store = Arc::new(DingTalkStateStore::new());
 
     let state = AuthRouterState {
         jwt_service: jwt_service.clone(),
         user_repo: user_repo.clone(),
+        external_identity_repo: external_identity_repo.clone(),
         cookie_config,
         qr_token_store: qr_token_store.clone(),
+        dingtalk_auth: dingtalk_auth.clone(),
+        dingtalk_state_store: dingtalk_state_store.clone(),
         local,
     };
 
@@ -46,7 +83,9 @@ async fn test_app_with_local(local: bool) -> (Router, TestContext) {
     let ctx = TestContext {
         jwt_service,
         user_repo,
+        external_identity_repo,
         qr_token_store,
+        dingtalk_state_store,
         _db: db,
     };
     (app, ctx)
@@ -56,7 +95,9 @@ async fn test_app_with_local(local: bool) -> (Router, TestContext) {
 struct TestContext {
     jwt_service: Arc<JwtService>,
     user_repo: Arc<dyn IUserRepository>,
+    external_identity_repo: Arc<dyn IExternalIdentityRepository>,
     qr_token_store: Arc<QrTokenStore>,
+    dingtalk_state_store: Arc<DingTalkStateStore>,
     _db: aionui_db::Database,
 }
 
@@ -92,6 +133,17 @@ fn json_post(uri: &str, body: &str) -> Request<Body> {
 fn json_post_with_token(uri: &str, body: &str, token: &str) -> Request<Body> {
     Request::builder()
         .method("POST")
+        .uri(uri)
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::from(body.to_owned()))
+        .unwrap()
+}
+
+/// Helper: perform a JSON PATCH request with auth token.
+fn json_patch_with_token(uri: &str, body: &str, token: &str) -> Request<Body> {
+    Request::builder()
+        .method(Method::PATCH)
         .uri(uri)
         .header("content-type", "application/json")
         .header("authorization", format!("Bearer {token}"))
@@ -231,7 +283,23 @@ async fn t4_5_login_empty_password_hash_returns_401() {
 }
 
 #[tokio::test]
-async fn t4_6_login_username_too_long() {
+async fn t4_6_disabled_user_cannot_login_with_correct_password() {
+    let (app, ctx) = test_app().await;
+    create_test_user(&ctx, "disabled", "StrongP@ss1").await;
+    let user = ctx.user_repo.find_by_username("disabled").await.unwrap().unwrap();
+    ctx.user_repo.disable_user(&user.id).await.unwrap();
+
+    let req = json_post("/login", r#"{"username":"disabled","password":"StrongP@ss1"}"#);
+    let resp = app.oneshot(req).await.unwrap();
+
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    let json = body_json(resp).await;
+    assert_eq!(json["success"], false);
+    assert_eq!(json["code"], "UNAUTHORIZED");
+}
+
+#[tokio::test]
+async fn t4_7_login_username_too_long() {
     let (app, _ctx) = test_app().await;
 
     let long_name = "a".repeat(33);
@@ -243,7 +311,7 @@ async fn t4_6_login_username_too_long() {
 }
 
 #[tokio::test]
-async fn t4_6_login_password_too_long() {
+async fn t4_8_login_password_too_long() {
     let (app, _ctx) = test_app().await;
 
     let long_pass = "a".repeat(129);
@@ -579,6 +647,22 @@ async fn t9_3_refresh_missing_token() {
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
+#[tokio::test]
+async fn t9_4_refresh_disabled_user_token_returns_unauthorized() {
+    let (mut app, ctx) = test_app().await;
+    create_test_user(&ctx, "refreshdisabled", "StrongP@ss1").await;
+    let (token, user_id) = login(&mut app, "refreshdisabled", "StrongP@ss1").await;
+    ctx.user_repo.disable_user(&user_id).await.unwrap();
+
+    let body = format!(r#"{{"token":"{token}"}}"#);
+    let req = json_post("/api/auth/refresh", &body);
+    let resp = app.oneshot(req).await.unwrap();
+
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    let json = body_json(resp).await;
+    assert_eq!(json["code"], "UNAUTHORIZED");
+}
+
 // ===========================================================================
 // T10. WebSocket Token (GET /api/ws-token)
 // ===========================================================================
@@ -613,6 +697,335 @@ async fn t10_2_ws_token_unauthenticated() {
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
     let json = body_json(resp).await;
     assert_eq!(json["code"], "UNAUTHORIZED");
+}
+
+// ===========================================================================
+// T13. Admin user management
+// ===========================================================================
+
+#[tokio::test]
+async fn t13_1_admin_can_list_users_without_secrets() {
+    let (mut app, ctx) = test_app().await;
+    create_test_user(&ctx, "admin", "StrongP@ss1").await;
+    create_test_user(&ctx, "member", "StrongP@ss1").await;
+    let (token, _) = login(&mut app, "admin", "StrongP@ss1").await;
+
+    let req = get_with_token("/api/admin/users", &token);
+    let resp = app.oneshot(req).await.unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    assert_eq!(json["success"], true);
+    assert!(json["data"].as_array().unwrap().len() >= 2);
+    assert!(json["data"][0].get("password_hash").is_none());
+    assert!(json["data"][0].get("jwt_secret").is_none());
+}
+
+#[tokio::test]
+async fn t13_2_member_cannot_list_users() {
+    let (mut app, ctx) = test_app().await;
+    create_test_user(&ctx, "memberonly", "StrongP@ss1").await;
+    let (token, _) = login(&mut app, "memberonly", "StrongP@ss1").await;
+
+    let req = get_with_token("/api/admin/users", &token);
+    let resp = app.oneshot(req).await.unwrap();
+
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn t13_3_admin_can_create_member_user() {
+    let (mut app, ctx) = test_app().await;
+    create_test_user(&ctx, "admin", "StrongP@ss1").await;
+    let (token, _) = login(&mut app, "admin", "StrongP@ss1").await;
+
+    let req = json_post_with_token(
+        "/api/admin/users",
+        r#"{"username":"newmember","password":"StrongP@ss2","role":"member"}"#,
+        &token,
+    );
+    let resp = app.oneshot(req).await.unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    assert_eq!(json["success"], true);
+    assert_eq!(json["data"]["username"], "newmember");
+    assert_eq!(json["data"]["role"], "member");
+    assert!(ctx.user_repo.find_by_username("newmember").await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn t13_4_admin_can_disable_member_user() {
+    let (mut app, ctx) = test_app().await;
+    create_test_user(&ctx, "admin", "StrongP@ss1").await;
+    create_test_user(&ctx, "disableme", "StrongP@ss1").await;
+    let (token, _) = login(&mut app, "admin", "StrongP@ss1").await;
+    let member = ctx.user_repo.find_by_username("disableme").await.unwrap().unwrap();
+
+    let req = json_post_with_token(&format!("/api/admin/users/{}/disable", member.id), "", &token);
+    let resp = app.clone().oneshot(req).await.unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let req = json_post("/login", r#"{"username":"disableme","password":"StrongP@ss1"}"#);
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn t13_5_admin_cannot_disable_last_active_admin() {
+    let (mut app, ctx) = test_app().await;
+    create_test_user(&ctx, "admin", "StrongP@ss1").await;
+    let (token, admin_id) = login(&mut app, "admin", "StrongP@ss1").await;
+
+    let req = json_post_with_token(&format!("/api/admin/users/{admin_id}/disable"), "", &token);
+    let resp = app.oneshot(req).await.unwrap();
+
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn t13_6_admin_can_reset_member_password() {
+    let (mut app, ctx) = test_app().await;
+    create_test_user(&ctx, "admin", "StrongP@ss1").await;
+    create_test_user(&ctx, "resetme", "OldP@ss1").await;
+    let (token, _) = login(&mut app, "admin", "StrongP@ss1").await;
+    let member = ctx.user_repo.find_by_username("resetme").await.unwrap().unwrap();
+
+    let req = json_post_with_token(
+        &format!("/api/admin/users/{}/reset-password", member.id),
+        r#"{"password":"NewP@ss2"}"#,
+        &token,
+    );
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let (_token, user_id) = login(&mut app, "resetme", "NewP@ss2").await;
+    assert_eq!(user_id, member.id);
+}
+
+#[tokio::test]
+async fn t13_7_admin_can_update_member_role() {
+    let (mut app, ctx) = test_app().await;
+    create_test_user(&ctx, "admin", "StrongP@ss1").await;
+    create_test_user(&ctx, "promoteme", "StrongP@ss1").await;
+    let (token, _) = login(&mut app, "admin", "StrongP@ss1").await;
+    let member = ctx.user_repo.find_by_username("promoteme").await.unwrap().unwrap();
+
+    let req = json_patch_with_token(
+        &format!("/api/admin/users/{}", member.id),
+        r#"{"role":"admin"}"#,
+        &token,
+    );
+    let resp = app.oneshot(req).await.unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    let updated = ctx.user_repo.find_by_id(&member.id).await.unwrap().unwrap();
+    assert_eq!(updated.role, "admin");
+}
+
+#[tokio::test]
+async fn t13_8_admin_cannot_demote_last_active_admin() {
+    let (mut app, ctx) = test_app().await;
+    create_test_user(&ctx, "admin", "StrongP@ss1").await;
+    let (token, admin_id) = login(&mut app, "admin", "StrongP@ss1").await;
+
+    let req = json_patch_with_token(&format!("/api/admin/users/{admin_id}"), r#"{"role":"member"}"#, &token);
+    let resp = app.oneshot(req).await.unwrap();
+
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+}
+
+// ===========================================================================
+// T14. DingTalk Login
+// ===========================================================================
+
+fn dingtalk_config(api_base_url: String, corp_id: Option<&str>, auto_create_users: bool) -> DingTalkAuthConfig {
+    DingTalkAuthConfig {
+        enabled: true,
+        client_id: "client_id".to_string(),
+        client_secret: "client_secret".to_string(),
+        corp_id: corp_id.map(str::to_string),
+        redirect_uri: "https://aion.example.com/auth/dingtalk/callback".to_string(),
+        auth_base_url: "https://login.dingtalk.com/oauth2/auth".to_string(),
+        api_base_url,
+        auto_create_users,
+    }
+}
+
+async fn mount_dingtalk_identity(server: &MockServer, corp_id: &str) {
+    Mock::given(method("POST"))
+        .and(path("/v1.0/oauth2/userAccessToken"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "accessToken": "user_access_token"
+        })))
+        .mount(server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/v1.0/contact/users/me"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "userid": "ding_user_1",
+            "unionId": "union_1",
+            "corpId": corp_id,
+            "name": "Alice Zhang"
+        })))
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn t14_1_dingtalk_config_reports_disabled_without_secrets() {
+    let (app, _ctx) = test_app().await;
+
+    let resp = app
+        .oneshot(Request::get("/api/auth/dingtalk/config").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    assert_eq!(json["data"]["enabled"], false);
+    assert!(json["data"].get("client_secret").is_none());
+}
+
+#[tokio::test]
+async fn t14_2_dingtalk_authorize_returns_stateful_authorize_url() {
+    let (app, _ctx) = test_app_with_dingtalk(dingtalk_config(
+        "https://api.dingtalk.test".to_string(),
+        Some("corp_1"),
+        true,
+    ))
+    .await;
+
+    let resp = app
+        .oneshot(
+            Request::get("/api/auth/dingtalk/authorize")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    let authorize_url = json["data"]["authorize_url"].as_str().unwrap();
+    let parsed = reqwest::Url::parse(authorize_url).unwrap();
+
+    assert_eq!(parsed.host_str(), Some("login.dingtalk.com"));
+    assert!(
+        parsed
+            .query_pairs()
+            .any(|(key, value)| key == "state" && value.len() == 64)
+    );
+}
+
+#[tokio::test]
+async fn t14_3_dingtalk_callback_auto_creates_member_and_binds_identity() {
+    let server = MockServer::start().await;
+    mount_dingtalk_identity(&server, "corp_1").await;
+    let (app, ctx) = test_app_with_dingtalk(dingtalk_config(server.uri(), Some("corp_1"), true)).await;
+    let state = ctx.dingtalk_state_store.generate();
+
+    let req = json_post(
+        "/api/auth/dingtalk/callback",
+        &format!(r#"{{"code":"auth_code","state":"{state}"}}"#),
+    );
+    let resp = app.oneshot(req).await.unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    assert_eq!(json["success"], true);
+    assert_eq!(json["user"]["username"], "Alice_Zhang");
+
+    let user_id = json["user"]["id"].as_str().unwrap();
+    let identities = ctx.external_identity_repo.list_by_user(user_id).await.unwrap();
+    assert_eq!(identities.len(), 1);
+    assert_eq!(identities[0].provider, "dingtalk");
+    assert_eq!(identities[0].provider_user_id, "ding_user_1");
+    assert_eq!(identities[0].provider_org_id.as_deref(), Some("corp_1"));
+}
+
+#[tokio::test]
+async fn t14_4_dingtalk_callback_rejects_invalid_state() {
+    let server = MockServer::start().await;
+    mount_dingtalk_identity(&server, "corp_1").await;
+    let (app, _ctx) = test_app_with_dingtalk(dingtalk_config(server.uri(), Some("corp_1"), true)).await;
+
+    let req = json_post(
+        "/api/auth/dingtalk/callback",
+        r#"{"code":"auth_code","state":"not-issued"}"#,
+    );
+    let resp = app.oneshot(req).await.unwrap();
+
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn t14_5_dingtalk_callback_rejects_wrong_corp() {
+    let server = MockServer::start().await;
+    mount_dingtalk_identity(&server, "other_corp").await;
+    let (app, ctx) = test_app_with_dingtalk(dingtalk_config(server.uri(), Some("corp_1"), true)).await;
+    let state = ctx.dingtalk_state_store.generate();
+
+    let req = json_post(
+        "/api/auth/dingtalk/callback",
+        &format!(r#"{{"code":"auth_code","state":"{state}"}}"#),
+    );
+    let resp = app.oneshot(req).await.unwrap();
+
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn t14_6_dingtalk_callback_rejects_unbound_user_when_auto_create_disabled() {
+    let server = MockServer::start().await;
+    mount_dingtalk_identity(&server, "corp_1").await;
+    let (app, ctx) = test_app_with_dingtalk(dingtalk_config(server.uri(), Some("corp_1"), false)).await;
+    let state = ctx.dingtalk_state_store.generate();
+
+    let req = json_post(
+        "/api/auth/dingtalk/callback",
+        &format!(r#"{{"code":"auth_code","state":"{state}"}}"#),
+    );
+    let resp = app.oneshot(req).await.unwrap();
+
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    assert!(ctx.user_repo.find_by_username("Alice_Zhang").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn t14_7_dingtalk_callback_reuses_existing_binding() {
+    let server = MockServer::start().await;
+    mount_dingtalk_identity(&server, "corp_1").await;
+    let (app, ctx) = test_app_with_dingtalk(dingtalk_config(server.uri(), Some("corp_1"), false)).await;
+    let user = ctx.user_repo.create_user("linked_user", "hash").await.unwrap();
+    ctx.external_identity_repo
+        .upsert(aionui_db::UpsertExternalIdentityParams {
+            user_id: &user.id,
+            provider: "dingtalk",
+            provider_user_id: "ding_user_1",
+            provider_union_id: Some("union_1"),
+            provider_org_id: Some("corp_1"),
+            display_name: Some("Alice Zhang"),
+            email: None,
+            mobile: None,
+        })
+        .await
+        .unwrap();
+    let state = ctx.dingtalk_state_store.generate();
+
+    let req = json_post(
+        "/api/auth/dingtalk/callback",
+        &format!(r#"{{"code":"auth_code","state":"{state}"}}"#),
+    );
+    let resp = app.oneshot(req).await.unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    let json = body_json(resp).await;
+    assert_eq!(json["user"]["id"], user.id);
+    assert_eq!(json["user"]["username"], "linked_user");
+    assert_eq!(ctx.user_repo.count_users().await.unwrap(), 2);
 }
 
 // ===========================================================================

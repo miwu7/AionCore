@@ -9,6 +9,7 @@ use aionui_api_types::{
 use aionui_common::{
     AgentType, WorkspacePathValidationError, generate_prefixed_id, now_ms, validate_workspace_path_availability,
 };
+use aionui_db::models::CronJobRow;
 use aionui_db::{ICronRepository, UpdateCronJobParams};
 use tracing::{error, info, warn};
 
@@ -36,6 +37,7 @@ const PLACEHOLDER_PATTERNS: &[&str] = &[
     "put your",
 ];
 const DEPRECATED_AGENT_TYPE_MESSAGE: &str = "This agent type is no longer supported for new conversations.";
+const SYSTEM_DEFAULT_USER_ID: &str = "system_default_user";
 
 #[derive(Clone)]
 pub struct CronService {
@@ -68,6 +70,10 @@ impl CronService {
     // -----------------------------------------------------------------------
 
     pub async fn add_job(&self, req: CreateCronJobRequest) -> Result<CronJob, CronError> {
+        self.add_job_for_user(SYSTEM_DEFAULT_USER_ID, req).await
+    }
+
+    pub async fn add_job_for_user(&self, user_id: &str, req: CreateCronJobRequest) -> Result<CronJob, CronError> {
         let schedule = schedule_from_dto(&req.schedule);
         validate_schedule(&schedule)?;
         reject_deprecated_new_conversation_agent_type(&req.agent_type)?;
@@ -95,6 +101,7 @@ impl CronService {
 
         let job = CronJob {
             id: generate_prefixed_id("cron"),
+            user_id: user_id.to_owned(),
             name: req.name,
             enabled: true,
             schedule,
@@ -136,6 +143,29 @@ impl CronService {
             .get_by_id(job_id)
             .await?
             .ok_or_else(|| CronError::JobNotFound(job_id.to_owned()))?;
+        self.update_loaded_job(job_id, req, existing_row).await
+    }
+
+    pub async fn update_job_for_user(
+        &self,
+        user_id: &str,
+        job_id: &str,
+        req: UpdateCronJobRequest,
+    ) -> Result<CronJob, CronError> {
+        let existing_row = self
+            .repo
+            .get_by_id_for_user(job_id, user_id)
+            .await?
+            .ok_or_else(|| CronError::JobNotFound(job_id.to_owned()))?;
+        self.update_loaded_job(job_id, req, existing_row).await
+    }
+
+    async fn update_loaded_job(
+        &self,
+        job_id: &str,
+        req: UpdateCronJobRequest,
+        existing_row: CronJobRow,
+    ) -> Result<CronJob, CronError> {
         let mut job = cron_job_from_row(existing_row)?;
         reject_deprecated_new_conversation_agent_type(&job.agent_type)?;
 
@@ -210,10 +240,27 @@ impl CronService {
         Ok(())
     }
 
+    pub async fn remove_job_for_user(&self, user_id: &str, job_id: &str) -> Result<(), CronError> {
+        self.repo
+            .get_by_id_for_user(job_id, user_id)
+            .await?
+            .ok_or_else(|| CronError::JobNotFound(job_id.to_owned()))?;
+        self.remove_job(job_id).await
+    }
+
     pub async fn get_job(&self, job_id: &str) -> Result<CronJob, CronError> {
         let row = self
             .repo
             .get_by_id(job_id)
+            .await?
+            .ok_or_else(|| CronError::JobNotFound(job_id.to_owned()))?;
+        cron_job_from_row(row)
+    }
+
+    pub async fn get_job_for_user(&self, user_id: &str, job_id: &str) -> Result<CronJob, CronError> {
+        let row = self
+            .repo
+            .get_by_id_for_user(job_id, user_id)
             .await?
             .ok_or_else(|| CronError::JobNotFound(job_id.to_owned()))?;
         cron_job_from_row(row)
@@ -224,6 +271,20 @@ impl CronService {
             self.repo.list_by_conversation(conv_id).await?
         } else {
             self.repo.list_all().await?
+        };
+
+        rows.into_iter().map(cron_job_from_row).collect()
+    }
+
+    pub async fn list_jobs_for_user(
+        &self,
+        user_id: &str,
+        query: &ListCronJobsQuery,
+    ) -> Result<Vec<CronJob>, CronError> {
+        let rows = if let Some(conv_id) = &query.conversation_id {
+            self.repo.list_by_user_conversation(user_id, conv_id).await?
+        } else {
+            self.repo.list_by_user(user_id).await?
         };
 
         rows.into_iter().map(cron_job_from_row).collect()
@@ -368,6 +429,14 @@ impl CronService {
         Ok(RunNowResponse { conversation_id })
     }
 
+    pub async fn run_now_for_user(&self, user_id: &str, job_id: &str) -> Result<RunNowResponse, CronError> {
+        self.repo
+            .get_by_id_for_user(job_id, user_id)
+            .await?
+            .ok_or_else(|| CronError::JobNotFound(job_id.to_owned()))?;
+        self.run_now(job_id).await
+    }
+
     // -----------------------------------------------------------------------
     // Skill management
     // -----------------------------------------------------------------------
@@ -394,6 +463,19 @@ impl CronService {
         Ok(())
     }
 
+    pub async fn save_skill_for_user(
+        &self,
+        user_id: &str,
+        job_id: &str,
+        req: SaveCronSkillRequest,
+    ) -> Result<(), CronError> {
+        self.repo
+            .get_by_id_for_user(job_id, user_id)
+            .await?
+            .ok_or_else(|| CronError::JobNotFound(job_id.to_owned()))?;
+        self.save_skill(job_id, req).await
+    }
+
     pub async fn has_skill(&self, job_id: &str) -> Result<HasSkillResponse, CronError> {
         let row = self
             .repo
@@ -405,6 +487,14 @@ impl CronService {
             || row.skill_content.as_ref().is_some_and(|s| !s.trim().is_empty());
 
         Ok(HasSkillResponse { has_skill })
+    }
+
+    pub async fn has_skill_for_user(&self, user_id: &str, job_id: &str) -> Result<HasSkillResponse, CronError> {
+        self.repo
+            .get_by_id_for_user(job_id, user_id)
+            .await?
+            .ok_or_else(|| CronError::JobNotFound(job_id.to_owned()))?;
+        self.has_skill(job_id).await
     }
 
     pub async fn delete_skill(&self, job_id: &str) -> Result<(), CronError> {
@@ -423,6 +513,14 @@ impl CronService {
 
         info!(job_id, "Skill content deleted");
         Ok(())
+    }
+
+    pub async fn delete_skill_for_user(&self, user_id: &str, job_id: &str) -> Result<(), CronError> {
+        self.repo
+            .get_by_id_for_user(job_id, user_id)
+            .await?
+            .ok_or_else(|| CronError::JobNotFound(job_id.to_owned()))?;
+        self.delete_skill(job_id).await
     }
 
     // -----------------------------------------------------------------------
@@ -776,6 +874,7 @@ impl CronService {
         let next_run = now_ms() + RETRY_INTERVAL_MS as i64;
         let retry_job = CronJob {
             id: job_id.to_owned(),
+            user_id: SYSTEM_DEFAULT_USER_ID.into(),
             name: String::new(),
             enabled: true,
             schedule: CronSchedule::At {
@@ -1407,6 +1506,7 @@ mod tests {
     fn sample_job() -> CronJob {
         CronJob {
             id: "cron_test".into(),
+            user_id: "user_1".into(),
             name: "Test".into(),
             enabled: true,
             schedule: CronSchedule::Every {

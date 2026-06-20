@@ -133,8 +133,11 @@ pub fn create_router_with_all_state(services: &AppServices, states: ModuleStates
     let auth_state = AuthRouterState {
         jwt_service: services.jwt_service.clone(),
         user_repo: services.user_repo.clone(),
+        external_identity_repo: services.external_identity_repo.clone(),
         cookie_config: services.cookie_config.clone(),
         qr_token_store: services.qr_token_store.clone(),
+        dingtalk_auth: services.dingtalk_auth.clone(),
+        dingtalk_state_store: services.dingtalk_state_store.clone(),
         local: services.local,
     };
 

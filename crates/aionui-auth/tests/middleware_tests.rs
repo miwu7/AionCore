@@ -240,6 +240,31 @@ async fn auth_middleware_missing_user_returns_unauthorized_code() {
 }
 
 #[tokio::test]
+async fn auth_middleware_disabled_user_returns_unauthorized_code() {
+    let jwt_service = Arc::new(JwtService::new("middleware_test_secret".into()));
+    let db = init_database_memory().await.unwrap();
+    let user_repo = Arc::new(SqliteUserRepository::new(db.pool().clone())) as Arc<dyn IUserRepository>;
+    let user = user_repo.create_user("disabled", "hash").await.unwrap();
+    user_repo.disable_user(&user.id).await.unwrap();
+    let token = jwt_service.sign(&user.id, &user.username).unwrap();
+    let app = protected_auth_app(jwt_service, user_repo);
+
+    let resp = app
+        .oneshot(
+            Request::get("/protected")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    let json = json_body(resp).await;
+    assert_eq!(json["code"], "UNAUTHORIZED");
+}
+
+#[tokio::test]
 async fn auth_middleware_database_error_returns_internal_error_code() {
     let jwt_service = Arc::new(JwtService::new("middleware_test_secret".into()));
     let token = jwt_service.sign("system_default_user", "system_default_user").unwrap();

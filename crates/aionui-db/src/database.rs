@@ -622,12 +622,13 @@ async fn align_reconciled_mcp_migration_checksum(conn: &mut sqlx::SqliteConnecti
 async fn ensure_system_user(pool: &SqlitePool) -> Result<(), DbError> {
     let now = aionui_common::now_ms();
     sqlx::query(
-        "INSERT OR IGNORE INTO users (id, username, password_hash, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?)",
+        "INSERT OR IGNORE INTO users (id, username, password_hash, role, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind("system_default_user")
     .bind("admin")
     .bind("")
+    .bind("admin")
     .bind(now)
     .bind(now)
     .execute(pool)

@@ -3,6 +3,7 @@
 //! JWT authentication, password hashing, CSRF protection, rate limiting, and auth middleware.
 mod cookie;
 mod csrf;
+mod dingtalk;
 mod error;
 mod extract;
 mod jwt;
@@ -16,6 +17,11 @@ mod validation;
 
 // Error type
 pub use error::AuthError;
+
+// DingTalk OAuth login
+pub use dingtalk::{
+    DingTalkAuthConfig, DingTalkAuthError, DingTalkAuthService, DingTalkStateStore, DingTalkUserIdentity,
+};
 
 // JWT service
 pub use jwt::{JwtService, TokenPayload, generate_random_secret_string, resolve_jwt_secret};

@@ -21,16 +21,17 @@ impl ICronRepository for SqliteCronRepository {
     async fn insert(&self, row: &CronJobRow) -> Result<(), DbError> {
         sqlx::query(
             "INSERT INTO cron_jobs (\
-                id, name, enabled, schedule_kind, schedule_value, schedule_tz, \
+                id, user_id, name, enabled, schedule_kind, schedule_value, schedule_tz, \
                 schedule_description, payload_message, execution_mode, agent_config, \
                 conversation_id, conversation_title, agent_type, created_by, \
                 skill_content, description, created_at, updated_at, next_run_at, last_run_at, \
                 last_status, last_error, run_count, retry_count, max_retries\
             ) VALUES (\
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?\
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?\
             )",
         )
         .bind(&row.id)
+        .bind(&row.user_id)
         .bind(&row.name)
         .bind(row.enabled)
         .bind(&row.schedule_kind)
@@ -166,8 +167,25 @@ impl ICronRepository for SqliteCronRepository {
         Ok(row)
     }
 
+    async fn get_by_id_for_user(&self, id: &str, user_id: &str) -> Result<Option<CronJobRow>, DbError> {
+        let row = sqlx::query_as::<_, CronJobRow>("SELECT * FROM cron_jobs WHERE id = ? AND user_id = ?")
+            .bind(id)
+            .bind(user_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row)
+    }
+
     async fn list_all(&self) -> Result<Vec<CronJobRow>, DbError> {
         let rows = sqlx::query_as::<_, CronJobRow>("SELECT * FROM cron_jobs ORDER BY created_at ASC")
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows)
+    }
+
+    async fn list_by_user(&self, user_id: &str) -> Result<Vec<CronJobRow>, DbError> {
+        let rows = sqlx::query_as::<_, CronJobRow>("SELECT * FROM cron_jobs WHERE user_id = ? ORDER BY created_at ASC")
+            .bind(user_id)
             .fetch_all(&self.pool)
             .await?;
         Ok(rows)
@@ -184,6 +202,21 @@ impl ICronRepository for SqliteCronRepository {
         let rows = sqlx::query_as::<_, CronJobRow>(
             "SELECT * FROM cron_jobs WHERE conversation_id = ? ORDER BY created_at ASC",
         )
+        .bind(conversation_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
+    }
+
+    async fn list_by_user_conversation(
+        &self,
+        user_id: &str,
+        conversation_id: &str,
+    ) -> Result<Vec<CronJobRow>, DbError> {
+        let rows = sqlx::query_as::<_, CronJobRow>(
+            "SELECT * FROM cron_jobs WHERE user_id = ? AND conversation_id = ? ORDER BY created_at ASC",
+        )
+        .bind(user_id)
         .bind(conversation_id)
         .fetch_all(&self.pool)
         .await?;
@@ -255,6 +288,7 @@ mod tests {
         let now = now_ms();
         CronJobRow {
             id: id.into(),
+            user_id: "user_1".into(),
             name: "Test Job".into(),
             enabled: true,
             schedule_kind: "every".into(),

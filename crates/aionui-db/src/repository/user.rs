@@ -57,4 +57,16 @@ pub trait IUserRepository: Send + Sync {
 
     /// Updates a user's JWT secret.
     async fn update_jwt_secret(&self, user_id: &str, jwt_secret: &str) -> Result<(), DbError>;
+
+    /// Updates a user's role.
+    async fn update_role(&self, user_id: &str, role: &str) -> Result<(), DbError>;
+
+    /// Marks a user as disabled.
+    async fn disable_user(&self, user_id: &str) -> Result<(), DbError>;
+
+    /// Clears a user's disabled state.
+    async fn enable_user(&self, user_id: &str) -> Result<(), DbError>;
+
+    /// Counts active admin users.
+    async fn count_active_admins(&self) -> Result<i64, DbError>;
 }

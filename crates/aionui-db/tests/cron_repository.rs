@@ -41,6 +41,7 @@ fn make_job(id: &str) -> CronJobRow {
     let now = now_ms();
     CronJobRow {
         id: id.into(),
+        user_id: "user_1".into(),
         name: "Test Job".into(),
         enabled: true,
         schedule_kind: "every".into(),
@@ -78,6 +79,7 @@ async fn cj1_insert_returns_all_fields() {
 
     let found = r.get_by_id("cron_cj1").await.unwrap().expect("found");
     assert_eq!(found.id, "cron_cj1");
+    assert_eq!(found.user_id, "user_1");
     assert_eq!(found.name, "Test Job");
     assert!(found.enabled);
     assert_eq!(found.schedule_kind, "every");
@@ -90,6 +92,46 @@ async fn cj1_insert_returns_all_fields() {
     assert_eq!(found.run_count, 0);
     assert_eq!(found.retry_count, 0);
     assert_eq!(found.max_retries, 3);
+}
+
+#[tokio::test]
+async fn cj6_list_by_user_only_returns_owned_jobs() {
+    let (r, db) = repo().await;
+    sqlx::query(
+        "INSERT INTO users (id, username, password_hash, created_at, updated_at) \
+         VALUES ('user_2', 'other', 'hash', 0, 0)",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO conversations (id, user_id, name, type, created_at, updated_at) \
+         VALUES ('conv_2', 'user_2', 'Conv 2', 'normal', 0, 0)",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    r.insert(&make_job("cron_user_1")).await.unwrap();
+    let mut other = make_job("cron_user_2");
+    other.user_id = "user_2".into();
+    other.conversation_id = "conv_2".into();
+    r.insert(&other).await.unwrap();
+
+    let owned = r.list_by_user("user_1").await.unwrap();
+
+    assert_eq!(owned.len(), 1);
+    assert_eq!(owned[0].id, "cron_user_1");
+}
+
+#[tokio::test]
+async fn cj6_get_by_id_for_user_rejects_other_users_job() {
+    let (r, _db) = repo().await;
+    r.insert(&make_job("cron_owned")).await.unwrap();
+
+    let found = r.get_by_id_for_user("cron_owned", "user_2").await.unwrap();
+
+    assert!(found.is_none());
 }
 
 #[tokio::test]

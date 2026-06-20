@@ -156,8 +156,8 @@ async fn users_table_accepts_all_columns() {
 
     sqlx::query(
         "INSERT INTO users \
-         (id, username, email, password_hash, avatar_path, jwt_secret, created_at, updated_at, last_login) \
-         VALUES ('u1', 'testuser', 'test@example.com', 'hash', '/avatar.png', 'secret', 1000, 2000, 3000)",
+         (id, username, email, password_hash, avatar_path, jwt_secret, created_at, updated_at, last_login, role, disabled_at) \
+         VALUES ('u1', 'testuser', 'test@example.com', 'hash', '/avatar.png', 'secret', 1000, 2000, 3000, 'member', NULL)",
     )
     .execute(db.pool())
     .await
@@ -175,6 +175,104 @@ async fn users_table_accepts_all_columns() {
     );
     assert_eq!(row.get::<Option<String>, _>("jwt_secret"), Some("secret".to_string()));
     assert_eq!(row.get::<Option<i64>, _>("last_login"), Some(3000));
+    assert_eq!(row.get::<String, _>("role"), "member");
+    assert_eq!(row.get::<Option<i64>, _>("disabled_at"), None);
+}
+
+#[tokio::test]
+async fn system_default_user_is_seeded_as_admin() {
+    let db = init_database_memory().await.unwrap();
+
+    let row = sqlx::query("SELECT role, disabled_at FROM users WHERE id = 'system_default_user'")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+
+    assert_eq!(row.get::<String, _>("role"), "admin");
+    assert_eq!(row.get::<Option<i64>, _>("disabled_at"), None);
+}
+
+#[tokio::test]
+async fn users_role_rejects_unknown_values() {
+    let db = init_database_memory().await.unwrap();
+
+    let result = sqlx::query(
+        "INSERT INTO users (id, username, password_hash, role, created_at, updated_at) \
+         VALUES ('u_bad_role', 'badrole', 'h', 'owner', 1, 1)",
+    )
+    .execute(db.pool())
+    .await;
+
+    assert!(result.is_err(), "unknown user roles should violate the role check");
+}
+
+#[tokio::test]
+async fn external_identities_enforce_provider_identity_uniqueness() {
+    let db = init_database_memory().await.unwrap();
+
+    sqlx::query(
+        "INSERT INTO users (id, username, password_hash, created_at, updated_at) \
+         VALUES ('u_ding_1', 'ding1', 'h', 1, 1), ('u_ding_2', 'ding2', 'h', 1, 1)",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO external_identities \
+         (id, user_id, provider, provider_user_id, provider_union_id, provider_org_id, display_name, email, mobile, created_at, updated_at) \
+         VALUES ('ext_1', 'u_ding_1', 'dingtalk', 'ding_user_1', NULL, 'corp_1', 'Alice', NULL, NULL, 1, 1)",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    let result = sqlx::query(
+        "INSERT INTO external_identities \
+         (id, user_id, provider, provider_user_id, provider_union_id, provider_org_id, display_name, email, mobile, created_at, updated_at) \
+         VALUES ('ext_2', 'u_ding_2', 'dingtalk', 'ding_user_1', NULL, 'corp_1', 'Alice Copy', NULL, NULL, 1, 1)",
+    )
+    .execute(db.pool())
+    .await;
+
+    assert!(
+        result.is_err(),
+        "same DingTalk identity in the same corp should not bind to two users"
+    );
+}
+
+#[tokio::test]
+async fn external_identities_cascade_when_user_is_deleted() {
+    let db = init_database_memory().await.unwrap();
+
+    sqlx::query(
+        "INSERT INTO users (id, username, password_hash, created_at, updated_at) \
+         VALUES ('u_ding_cascade', 'dingcascade', 'h', 1, 1)",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO external_identities \
+         (id, user_id, provider, provider_user_id, provider_union_id, provider_org_id, display_name, email, mobile, created_at, updated_at) \
+         VALUES ('ext_cascade', 'u_ding_cascade', 'dingtalk', 'ding_user_cascade', NULL, 'corp_1', 'Alice', NULL, NULL, 1, 1)",
+    )
+    .execute(db.pool())
+    .await
+    .unwrap();
+
+    sqlx::query("DELETE FROM users WHERE id = 'u_ding_cascade'")
+        .execute(db.pool())
+        .await
+        .unwrap();
+
+    let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM external_identities WHERE id = 'ext_cascade'")
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+
+    assert_eq!(count.0, 0);
 }
 
 #[tokio::test]

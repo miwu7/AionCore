@@ -8,14 +8,18 @@ use aionui_ai_agent::{
     build_agent_factory,
 };
 use aionui_api_types::GuideMcpConfig;
-use aionui_auth::{CookieConfig, JwtService, QrTokenStore, resolve_jwt_secret};
+use aionui_auth::{
+    CookieConfig, DingTalkAuthConfig, DingTalkAuthService, DingTalkStateStore, JwtService, QrTokenStore,
+    resolve_jwt_secret,
+};
 use aionui_common::OnConversationDelete;
 use aionui_conversation::{ConversationService, runtime_state::ConversationRuntimeStateService};
 use aionui_db::{
-    Database, IAcpSessionRepository, IAgentMetadataRepository, IConversationRepository, IMcpServerRepository,
-    IUserRepository, SqliteAcpSessionRepository, SqliteAgentMetadataRepository, SqliteAssistantDefinitionRepository,
-    SqliteAssistantOverlayRepository, SqliteAssistantPreferenceRepository, SqliteConversationRepository,
-    SqliteMcpServerRepository, SqliteProviderRepository, SqliteUserRepository,
+    Database, IAcpSessionRepository, IAgentMetadataRepository, IConversationRepository, IExternalIdentityRepository,
+    IMcpServerRepository, IUserRepository, SqliteAcpSessionRepository, SqliteAgentMetadataRepository,
+    SqliteAssistantDefinitionRepository, SqliteAssistantOverlayRepository, SqliteAssistantPreferenceRepository,
+    SqliteConversationRepository, SqliteExternalIdentityRepository, SqliteMcpServerRepository,
+    SqliteProviderRepository, SqliteUserRepository,
 };
 use aionui_realtime::{BroadcastEventBus, WebSocketManager};
 use aionui_team::GuideMcpServer;
@@ -26,8 +30,11 @@ pub struct AppServices {
     pub database: Database,
     pub jwt_service: Arc<JwtService>,
     pub user_repo: Arc<dyn IUserRepository>,
+    pub external_identity_repo: Arc<dyn IExternalIdentityRepository>,
     pub cookie_config: Arc<CookieConfig>,
     pub qr_token_store: Arc<QrTokenStore>,
+    pub dingtalk_auth: Arc<DingTalkAuthService>,
+    pub dingtalk_state_store: Arc<DingTalkStateStore>,
     pub ws_manager: Arc<WebSocketManager>,
     pub event_bus: Arc<BroadcastEventBus>,
     pub worker_task_manager: Arc<dyn IWorkerTaskManager>,
@@ -92,6 +99,8 @@ impl AppServices {
         let local = config.local;
         let app_version = config.app_version.clone();
         let user_repo: Arc<dyn IUserRepository> = Arc::new(SqliteUserRepository::new(database.pool().clone()));
+        let external_identity_repo: Arc<dyn IExternalIdentityRepository> =
+            Arc::new(SqliteExternalIdentityRepository::new(database.pool().clone()));
 
         // Resolve JWT secret: env var → system user db field → random generation
         let env_secret = std::env::var("JWT_SECRET").ok();
@@ -214,8 +223,11 @@ impl AppServices {
             database,
             jwt_service: Arc::new(JwtService::new(secret.clone())),
             user_repo,
+            external_identity_repo,
             cookie_config: Arc::new(CookieConfig::from_env()),
             qr_token_store: Arc::new(QrTokenStore::new()),
+            dingtalk_auth: Arc::new(DingTalkAuthService::new(DingTalkAuthConfig::from_env())),
+            dingtalk_state_store: Arc::new(DingTalkStateStore::new()),
             ws_manager: Arc::new(WebSocketManager::new()),
             event_bus,
             worker_task_manager,

@@ -46,14 +46,24 @@ pub trait ICronRepository: Send + Sync {
     /// Returns a single cron job by ID, or `None` if not found.
     async fn get_by_id(&self, id: &str) -> Result<Option<CronJobRow>, DbError>;
 
+    /// Returns a single cron job by ID scoped to a user, or `None` if not found.
+    async fn get_by_id_for_user(&self, id: &str, user_id: &str) -> Result<Option<CronJobRow>, DbError>;
+
     /// Returns all cron jobs ordered by creation time ascending.
     async fn list_all(&self) -> Result<Vec<CronJobRow>, DbError>;
+
+    /// Returns all cron jobs owned by a user ordered by creation time ascending.
+    async fn list_by_user(&self, user_id: &str) -> Result<Vec<CronJobRow>, DbError>;
 
     /// Returns all enabled cron jobs.
     async fn list_enabled(&self) -> Result<Vec<CronJobRow>, DbError>;
 
     /// Returns all cron jobs for a given conversation.
     async fn list_by_conversation(&self, conversation_id: &str) -> Result<Vec<CronJobRow>, DbError>;
+
+    /// Returns all cron jobs for a given conversation scoped to a user.
+    async fn list_by_user_conversation(&self, user_id: &str, conversation_id: &str)
+    -> Result<Vec<CronJobRow>, DbError>;
 
     /// Deletes all cron jobs associated with a conversation.
     /// Returns the number of deleted rows.

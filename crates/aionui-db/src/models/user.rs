@@ -16,4 +16,6 @@ pub struct User {
     pub created_at: TimestampMs,
     pub updated_at: TimestampMs,
     pub last_login: Option<TimestampMs>,
+    pub role: String,
+    pub disabled_at: Option<TimestampMs>,
 }

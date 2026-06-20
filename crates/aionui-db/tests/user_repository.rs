@@ -231,3 +231,52 @@ async fn t2_13_update_jwt_secret_sets_value() {
     let updated = r.find_by_id(&user.id).await.unwrap().unwrap();
     assert_eq!(updated.jwt_secret.as_deref(), Some("my_secret"));
 }
+
+// -- T2.14 Role and disabled state --
+
+#[tokio::test]
+async fn t2_14_created_user_defaults_to_member_and_enabled() {
+    let r = repo().await;
+    let user = r.create_user("memberuser", "h").await.unwrap();
+
+    assert_eq!(user.role, "member");
+    assert!(user.disabled_at.is_none());
+}
+
+#[tokio::test]
+async fn t2_14_update_role_changes_user_role() {
+    let r = repo().await;
+    let user = r.create_user("promote", "h").await.unwrap();
+
+    r.update_role(&user.id, "admin").await.unwrap();
+
+    let updated = r.find_by_id(&user.id).await.unwrap().unwrap();
+    assert_eq!(updated.role, "admin");
+}
+
+#[tokio::test]
+async fn t2_14_disable_and_enable_user_toggles_disabled_at() {
+    let r = repo().await;
+    let user = r.create_user("toggle", "h").await.unwrap();
+
+    r.disable_user(&user.id).await.unwrap();
+    let disabled = r.find_by_id(&user.id).await.unwrap().unwrap();
+    assert!(disabled.disabled_at.is_some());
+
+    r.enable_user(&user.id).await.unwrap();
+    let enabled = r.find_by_id(&user.id).await.unwrap().unwrap();
+    assert!(enabled.disabled_at.is_none());
+}
+
+#[tokio::test]
+async fn t2_14_count_active_admins_excludes_disabled_admins() {
+    let r = repo().await;
+    let admin = r.create_user("admin2", "h").await.unwrap();
+    r.update_role(&admin.id, "admin").await.unwrap();
+
+    assert_eq!(r.count_active_admins().await.unwrap(), 2);
+
+    r.disable_user(&admin.id).await.unwrap();
+
+    assert_eq!(r.count_active_admins().await.unwrap(), 1);
+}

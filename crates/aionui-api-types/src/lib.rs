@@ -56,9 +56,11 @@ pub use assistant::{
     UpdateAssistantRequest,
 };
 pub use auth::{
-    AuthStatusResponse, ChangePasswordRequest, LoginRequest, LoginResponse, PublicUser, QrLoginRequest,
-    RefreshResponse, RefreshTokenRequest, UserInfoResponse, WebuiChangePasswordRequest, WebuiChangeUsernameRequest,
-    WebuiChangeUsernameResponse, WebuiGenerateQrTokenResponse, WebuiResetPasswordResponse, WsTokenResponse,
+    AdminUserListItem, AuthStatusResponse, ChangePasswordRequest, CreateAdminUserRequest, DingTalkAuthConfigResponse,
+    DingTalkAuthorizeResponse, DingTalkCallbackRequest, LoginRequest, LoginResponse, PublicUser, QrLoginRequest,
+    RefreshResponse, RefreshTokenRequest, ResetAdminUserPasswordRequest, UpdateAdminUserRequest, UserInfoResponse,
+    WebuiChangePasswordRequest, WebuiChangeUsernameRequest, WebuiChangeUsernameResponse, WebuiGenerateQrTokenResponse,
+    WebuiResetPasswordResponse, WsTokenResponse,
 };
 pub use channel::{
     ApprovePairingRequest, BridgeResponse, ChannelSessionResponse, ChannelUserResponse, DisablePluginRequest,

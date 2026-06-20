@@ -76,6 +76,10 @@ pub async fn auth_middleware(
         })?
         .ok_or_else(|| ApiError::Unauthorized("Invalid authentication subject".into()))?;
 
+    if user.disabled_at.is_some() {
+        return Err(ApiError::Unauthorized("Invalid authentication subject".into()));
+    }
+
     request.extensions_mut().insert(CurrentUser {
         id: user.id,
         username: user.username,

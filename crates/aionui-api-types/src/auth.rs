@@ -1,5 +1,59 @@
 use serde::{Deserialize, Serialize};
 
+/// Admin-safe user info returned by user management APIs.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AdminUserListItem {
+    pub id: String,
+    pub username: String,
+    pub email: Option<String>,
+    pub role: String,
+    pub disabled_at: Option<aionui_common::TimestampMs>,
+    pub created_at: aionui_common::TimestampMs,
+    pub updated_at: aionui_common::TimestampMs,
+    pub last_login: Option<aionui_common::TimestampMs>,
+}
+
+/// Request body for `POST /api/admin/users`.
+#[derive(Debug, Deserialize)]
+pub struct CreateAdminUserRequest {
+    pub username: String,
+    pub password: String,
+    pub role: Option<String>,
+}
+
+/// Request body for `PATCH /api/admin/users/:id`.
+#[derive(Debug, Deserialize)]
+pub struct UpdateAdminUserRequest {
+    pub username: Option<String>,
+    pub role: Option<String>,
+}
+
+/// Request body for `POST /api/admin/users/:id/reset-password`.
+#[derive(Debug, Deserialize)]
+pub struct ResetAdminUserPasswordRequest {
+    pub password: String,
+}
+
+/// Public DingTalk auth configuration returned to the client.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DingTalkAuthConfigResponse {
+    pub enabled: bool,
+    pub auto_create_users: bool,
+}
+
+/// Response for `GET /api/auth/dingtalk/authorize`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct DingTalkAuthorizeResponse {
+    pub authorize_url: String,
+}
+
+/// Request body for `POST /api/auth/dingtalk/callback`.
+#[derive(Debug, Deserialize)]
+pub struct DingTalkCallbackRequest {
+    pub code: String,
+    pub state: String,
+}
+
 /// Public user info returned in API responses.
 ///
 /// Contains only the fields safe to expose to clients.
@@ -7,6 +61,7 @@ use serde::{Deserialize, Serialize};
 pub struct PublicUser {
     pub id: String,
     pub username: String,
+    pub role: String,
 }
 
 /// Login request body for `POST /login`.
@@ -141,10 +196,44 @@ mod tests {
         let user = PublicUser {
             id: "auth_1712345678_abc".into(),
             username: "admin".into(),
+            role: "admin".into(),
         };
         let json = serde_json::to_value(&user).unwrap();
         assert_eq!(json["id"], "auth_1712345678_abc");
         assert_eq!(json["username"], "admin");
+        assert_eq!(json["role"], "admin");
+    }
+
+    #[test]
+    fn test_admin_user_list_item_serialization_excludes_secrets() {
+        let user = AdminUserListItem {
+            id: "user_1".into(),
+            username: "alice".into(),
+            email: Some("alice@example.com".into()),
+            role: "member".into(),
+            disabled_at: None,
+            created_at: 1000,
+            updated_at: 2000,
+            last_login: Some(3000),
+        };
+
+        let json = serde_json::to_value(&user).unwrap();
+
+        assert_eq!(json["id"], "user_1");
+        assert_eq!(json["username"], "alice");
+        assert_eq!(json["role"], "member");
+        assert!(json.get("password_hash").is_none());
+        assert!(json.get("jwt_secret").is_none());
+    }
+
+    #[test]
+    fn test_create_admin_user_request_deserialization() {
+        let raw = r#"{"username":"alice","password":"StrongP@ss1","role":"member"}"#;
+        let req: CreateAdminUserRequest = serde_json::from_str(raw).unwrap();
+
+        assert_eq!(req.username, "alice");
+        assert_eq!(req.password, "StrongP@ss1");
+        assert_eq!(req.role.as_deref(), Some("member"));
     }
 
     #[test]
@@ -167,6 +256,7 @@ mod tests {
         let user = PublicUser {
             id: "user_1".into(),
             username: "admin".into(),
+            role: "admin".into(),
         };
         let resp = LoginResponse::new(user.clone(), "jwt_token".into());
         assert!(resp.success);
@@ -181,6 +271,7 @@ mod tests {
             PublicUser {
                 id: "auth_123".into(),
                 username: "admin".into(),
+                role: "admin".into(),
             },
             "eyJhbGciOi".into(),
         );
@@ -189,6 +280,7 @@ mod tests {
         assert_eq!(json["message"], "Login successful");
         assert_eq!(json["user"]["id"], "auth_123");
         assert_eq!(json["user"]["username"], "admin");
+        assert_eq!(json["user"]["role"], "admin");
         assert_eq!(json["token"], "eyJhbGciOi");
     }
 

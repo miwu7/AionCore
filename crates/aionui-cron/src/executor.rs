@@ -1243,6 +1243,7 @@ mod tests {
     fn sample_job() -> CronJob {
         CronJob {
             id: "cron_test1".into(),
+            user_id: "user_1".into(),
             name: "Test Job".into(),
             enabled: true,
             schedule: CronSchedule::Every {
